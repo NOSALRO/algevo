@@ -38,14 +38,29 @@
 
 #include <Eigen/Core>
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
+#include <vector>
 
 #include <algevo/tools/parallel.hpp>
 #include <algevo/tools/random.hpp>
 
 namespace algevo {
     namespace algo {
+#ifndef ALGEVO_ALGO_PSO_TOPOLOGY_DEFINED
+#define ALGEVO_ALGO_PSO_TOPOLOGY_DEFINED
+        /// Neighborhood topology used by the local (neighborhood-best) component of PSO.
+        ///  - Disjoint: particles are split into contiguous, non-overlapping blocks of `num_neighbors`
+        ///              particles; every block shares one neighborhood best (original behavior).
+        ///  - Ring:     every particle i has its own neighborhood, the circular window of indices
+        ///              i-r..i+r with r = max(1, num_neighbors / 2); neighborhoods overlap, so information
+        ///              diffuses between adjacent neighborhoods.
+        enum class PsoTopology { Disjoint,
+            Ring };
+#endif
+
         template <typename Fit, typename Scalar = double>
         class ParticleSwarmOptimization {
         public:
@@ -58,16 +73,21 @@ namespace algevo {
             using rdist_scalar_gauss_t = std::normal_distribution<Scalar>;
             using rgen_scalar_gauss_t = tools::RandomGenerator<rdist_scalar_gauss_t>;
 
+            using Topology = PsoTopology;
+
             struct Params {
                 int seed = -1;
 
                 unsigned int dim = 0;
                 unsigned int pop_size = 0;
                 unsigned int num_neighbors = 0;
+                Topology topology = Topology::Disjoint;
 
                 Scalar chi = static_cast<Scalar>(0.729);
                 Scalar c1 = static_cast<Scalar>(2.05);
                 Scalar c2 = static_cast<Scalar>(2.05);
+                /// UPSO blend (Parsopoulos & Vrahatis): v = u * v_global + (1 - u) * v_local.
+                /// u = 1 -> global PSO (PSO-GS), u = 0 -> local/neighborhood PSO (PSO-LS).
                 Scalar u = static_cast<Scalar>(0.5);
 
                 bool noisy_velocity = true;
@@ -183,11 +203,17 @@ namespace algevo {
             std::vector<int> _neighborhood_ids;
             unsigned int _num_neighborhoods;
 
+            // Ring topology: best (ever) position/fitness in the window around every particle
+            x_t _fit_best_ring;
+            population_t _best_ring;
+
             // Evaluators
             fit_eval_t _fit_evals;
 
             // Random numbers
             rgen_scalar_t _rgen;
+            std::vector<rgen_scalar_t> _rgens_u;
+            std::vector<rgen_scalar_gauss_t> _rgens_gauss;
 
             void _allocate_data(const Fit& init_fit = {})
             {
@@ -202,10 +228,24 @@ namespace algevo {
                 _fit_best_neighbor = x_t::Constant(_num_neighborhoods, -std::numeric_limits<Scalar>::max());
                 _best_neighbor = population_t(_params.dim, _num_neighborhoods);
 
+                if (_params.topology == Topology::Ring) {
+                    _fit_best_ring = x_t::Constant(_params.pop_size, -std::numeric_limits<Scalar>::max());
+                    _best_ring = population_t(_params.dim, _params.pop_size);
+                }
+
                 _best = x_t::Constant(_params.dim, -std::numeric_limits<Scalar>::max());
 
                 _fit_evals.resize(_params.pop_size, init_fit);
                 _neighborhood_ids.resize(_params.pop_size, -1);
+
+                _rgens_u.clear();
+                _rgens_u.reserve(_params.pop_size);
+                _rgens_gauss.clear();
+                _rgens_gauss.reserve(_params.pop_size);
+                for (unsigned int i = 0; i < _params.pop_size; i++) {
+                    _rgens_u.emplace_back(static_cast<Scalar>(0.), static_cast<Scalar>(1.), tools::derive_seed(_params.seed, i, 1));
+                    _rgens_gauss.emplace_back(_params.mu_noise, _params.sigma_noise, tools::derive_seed(_params.seed, i, 2));
+                }
             }
 
             void _evaluate_population()
@@ -233,12 +273,33 @@ namespace algevo {
                         _best_neighbor.col(_neighborhood_ids[i]) = _best_local.col(i); // TO-DO: Maybe tag to avoid copies?
                     }
                 }
+
+                if (_params.topology == Topology::Ring)
+                    _update_ring_bests();
+            }
+
+            // Ring topology: best personal-best within the circular window [i-r, i+r]
+            void _update_ring_bests()
+            {
+                const int n = static_cast<int>(_params.pop_size);
+                const int r = std::max(1, static_cast<int>(_params.num_neighbors) / 2);
+                const int half = std::min(r, (n - 1) / 2); // keep the window from wrapping onto itself
+                tools::parallel_loop(0, _params.pop_size, [&](size_t i) {
+                    int best_j = static_cast<int>(i);
+                    for (int d = -half; d <= half; d++) {
+                        int j = (static_cast<int>(i) + d + n) % n;
+                        if (_fit_best_local[j] > _fit_best_local[best_j])
+                            best_j = j;
+                    }
+                    _fit_best_ring[i] = _fit_best_local[best_j];
+                    _best_ring.col(i) = _best_local.col(best_j);
+                });
             }
 
             void _update_particle(unsigned int i)
             {
-                static thread_local rgen_scalar_t rgen(static_cast<Scalar>(0.), static_cast<Scalar>(1.), _params.seed);
-                static thread_local rgen_scalar_gauss_t rgen_gauss(_params.mu_noise, _params.sigma_noise, _params.seed);
+                auto& rgen = _rgens_u[i];
+                auto& rgen_gauss = _rgens_gauss[i];
                 static Scalar zero = static_cast<Scalar>(0.);
 
                 Scalar chi = _params.chi;
@@ -253,12 +314,17 @@ namespace algevo {
                 Scalar r1p = rgen.rand();
                 Scalar r2p = rgen.rand();
 
+                // Neighborhood best according to the selected topology
+                x_t nbest = (_params.topology == Topology::Ring) ? x_t(_best_ring.col(i)) : x_t(_best_neighbor.col(_neighborhood_ids[i]));
+
+                // Global component uses the swarm-wide best, local component the neighborhood best.
+                // UPSO: v = u * v_global + (1 - u) * v_local  (u = 1 -> PSO-GS, u = 0 -> PSO-LS).
                 if (u > zero && one_minus_u > zero) // UPSO (0 < u < 1)
-                    _velocities.col(i) = one_minus_u * chi * (_velocities.col(i) + c1 * r1 * (_best_local.col(i) - _population.col(i)) + c2 * r2 * (_best - _population.col(i))).array() + u * chi * (_velocities.col(i) + c1 * r1p * (_best_local.col(i) - _population.col(i)) + c2 * r2p * (_best_neighbor.col(_neighborhood_ids[i]) - _population.col(i))).array();
-                else if (u == zero) // LPSO (u == 0)
-                    _velocities.col(i) = chi * (_velocities.col(i) + c1 * r1p * (_best_local.col(i) - _population.col(i)) + c2 * r2p * (_best_neighbor.col(_neighborhood_ids[i]) - _population.col(i)));
-                else // GPSO (u == 1)
+                    _velocities.col(i) = u * chi * (_velocities.col(i) + c1 * r1 * (_best_local.col(i) - _population.col(i)) + c2 * r2 * (_best - _population.col(i))).array() + one_minus_u * chi * (_velocities.col(i) + c1 * r1p * (_best_local.col(i) - _population.col(i)) + c2 * r2p * (nbest - _population.col(i))).array();
+                else if (u > zero) // GPSO (u == 1)
                     _velocities.col(i) = chi * (_velocities.col(i) + c1 * r1 * (_best_local.col(i) - _population.col(i)) + c2 * r2 * (_best - _population.col(i)));
+                else // LPSO (u == 0)
+                    _velocities.col(i) = chi * (_velocities.col(i) + c1 * r1p * (_best_local.col(i) - _population.col(i)) + c2 * r2p * (nbest - _population.col(i)));
 
                 // Add noise if wanted, helps to get away from local minima
                 if (_params.noisy_velocity) {

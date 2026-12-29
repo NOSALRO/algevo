@@ -103,7 +103,7 @@ namespace algevo {
                 Scalar best_value;
             };
 
-            CrossEntropyMethodMixed(const Params& params, const Fit& init_fit = {}) : _params(params), _update_coeff(static_cast<Scalar>(1.) / static_cast<Scalar>(_params.num_elites)), _elites_reuse_size(std::max(0u, std::min(_params.num_elites, static_cast<unsigned int>(_params.num_elites * _params.fraction_elites_reused)))), _rgen(0., 1., params.seed)
+            CrossEntropyMethodMixed(const Params& params, const Fit& init_fit = {}) : _params(params), _update_coeff(static_cast<Scalar>(1.) / static_cast<Scalar>(_params.num_elites)), _elites_reuse_size(std::max(0u, std::min(_params.num_elites, static_cast<unsigned int>(_params.num_elites * _params.fraction_elites_reused)))), _rgen(0., 1., params.seed), _rgen_u(static_cast<Scalar>(0.), static_cast<Scalar>(1.), tools::derive_seed(params.seed, 0, 1))
             {
                 assert(_params.pop_size > 0 && "Population size needs to be bigger than zero!");
                 assert(_params.dim_discrete > 0 && _params.dim_continuous > 0 && "Dimensions not set!");
@@ -206,6 +206,7 @@ namespace algevo {
 
             // Random numbers
             rgen_scalar_gauss_t _rgen;
+            rgen_scalar_t _rgen_u;
 
             void _allocate_data_discrete()
             {
@@ -231,13 +232,10 @@ namespace algevo {
 
             void _generate_population_discrete()
             {
-                static thread_local rgen_scalar_t rgen(static_cast<Scalar>(0.), static_cast<Scalar>(1.), _params.seed);
-
-                // Generate random gaussian values from pure Normal distribution (mean=0,
-                // std=1)
+                // Sample categorical values according to _probs
                 for (unsigned int i = 0; i < _params.pop_size; i++) {
                     for (unsigned int j = 0; j < _params.dim_discrete; j++) {
-                        Scalar p = rgen.rand();
+                        Scalar p = _rgen_u.rand();
                         Scalar s = static_cast<Scalar>(0.);
                         unsigned int k = 0;
                         for (; k < _params.num_values[j]; k++) {
@@ -252,8 +250,6 @@ namespace algevo {
 
             void _generate_population_continuous(bool inject_mean_to_population = false)
             {
-                static thread_local rgen_scalar_t rgen(static_cast<Scalar>(0.), static_cast<Scalar>(1.), _params.seed);
-
                 // classic generation of population
                 // Generate random gaussian values from pure Normal distribution (mean=0,
                 // std=1)

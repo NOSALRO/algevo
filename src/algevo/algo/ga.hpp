@@ -38,7 +38,9 @@
 
 #include <Eigen/Core>
 
+#include <algorithm>
 #include <limits>
+#include <numeric>
 #include <vector>
 
 #include <algevo/tools/parallel.hpp>
@@ -157,7 +159,8 @@ namespace algevo {
 
             // Random numbers
             rgen_scalar_t _rgen;
-            rgen_scalar_gauss_t _rgen_gauss = rgen_scalar_gauss_t(static_cast<Scalar>(0.), static_cast<Scalar>(1.));
+            std::vector<rgen_scalar_t> _rgens_u;
+            std::vector<rgen_scalar_gauss_t> _rgens_g;
 
             void _allocate_data(const Fit& init_fit = {})
             {
@@ -168,6 +171,15 @@ namespace algevo {
                 _fit_evals.resize(_params.pop_size, init_fit);
 
                 _best_idxs.resize(_params.pop_size);
+
+                _rgens_u.clear();
+                _rgens_u.reserve(_num_elites);
+                _rgens_g.clear();
+                _rgens_g.reserve(_num_elites);
+                for (unsigned int i = 0; i < _num_elites; i++) {
+                    _rgens_u.emplace_back(static_cast<Scalar>(0.), static_cast<Scalar>(1.), tools::derive_seed(_params.seed, i, 1));
+                    _rgens_g.emplace_back(static_cast<Scalar>(0.), static_cast<Scalar>(1.), tools::derive_seed(_params.seed, i, 2));
+                }
             }
 
             void _evaluate_population(bool force_reeval = false)
@@ -209,23 +221,25 @@ namespace algevo {
 
             void _mutation_and_crossover(unsigned int elite_idx)
             {
-                static thread_local tools::rgen_int_t rgen_elites(0, _num_elites - 1, _params.seed);
+                auto& rgen_u = _rgens_u[elite_idx];
+                auto& rgen_g = _rgens_g[elite_idx];
+                auto rgen_elite_idx = [&]() { return std::min(_num_elites - 1, static_cast<unsigned int>(rgen_u.rand() * static_cast<Scalar>(_num_elites))); };
 
                 // mutation and crossover
                 unsigned int p1 = _best_idxs[elite_idx];
-                unsigned int p2 = _best_idxs[rgen_elites.rand()];
+                unsigned int p2 = _best_idxs[rgen_elite_idx()];
 
                 // Make sure we always select a different elite. TO-DO: Is this really needed?
                 while (p1 == p2) {
-                    p2 = _best_idxs[rgen_elites.rand()];
+                    p2 = _best_idxs[rgen_elite_idx()];
                 }
 
                 // crossover
-                _population.col(_best_idxs[_params.pop_size - elite_idx - 1]) = _population.col(p1) + _params.sigma_2 * _rgen_gauss.rand() * (_population.col(p2) - _population.col(p1));
+                _population.col(_best_idxs[_params.pop_size - elite_idx - 1]) = _population.col(p1) + _params.sigma_2 * rgen_g.rand() * (_population.col(p2) - _population.col(p1));
 
                 // Gaussian mutation
                 for (unsigned int j = 0; j < _params.dim; j++) {
-                    _population(j, _best_idxs[_params.pop_size - elite_idx - 1]) += _rgen_gauss.rand() * _params.sigma_1;
+                    _population(j, _best_idxs[_params.pop_size - elite_idx - 1]) += rgen_g.rand() * _params.sigma_1;
                     // clip in [min,max]
                     _population(j, _best_idxs[_params.pop_size - elite_idx - 1]) = std::max(_params.min_value[j], std::min(_params.max_value[j], _population(j, _best_idxs[_params.pop_size - elite_idx - 1])));
                 }

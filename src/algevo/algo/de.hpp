@@ -38,8 +38,10 @@
 
 #include <Eigen/Core>
 
+#include <algorithm>
 #include <array>
 #include <limits>
+#include <vector>
 
 #include <algevo/tools/parallel.hpp>
 #include <algevo/tools/random.hpp>
@@ -99,10 +101,26 @@ namespace algevo {
 
             IterationLog step()
             {
-                // Do updates (evaluates new candidates as well)
+                // On the first iteration, evaluate the initial population (including any
+                // caller-injected candidates) so _best is valid and greedy selection protects them.
+                if (_log.iterations == 0) {
+                    _evaluate_population();
+                    for (unsigned int i = 0; i < _params.pop_size; i++) {
+                        if (_population_fit(i) > _fit_best) {
+                            _fit_best = _population_fit(i);
+                            _best = _population.col(i);
+                        }
+                    }
+                    _log.func_evals += _params.pop_size;
+                }
+
+                // Do updates into double buffer (evaluates new candidates as well)
                 tools::parallel_loop(0, _params.pop_size, [this](size_t i) {
                     _update_candidate(i);
                 });
+
+                _population.swap(_next_population);
+                _population_fit.swap(_next_population_fit);
 
                 // Update global best
                 for (unsigned int i = 0; i < _params.pop_size; i++) {
@@ -136,11 +154,13 @@ namespace algevo {
             // Iteration Log
             IterationLog _log;
 
-            // Actual population (current values)
+            // Actual population (current values) and double-buffer for synchronous parallel updates
             population_t _population;
+            population_t _next_population;
 
             // Latest fitness evaluations
             x_t _population_fit;
+            x_t _next_population_fit;
 
             // Best ever
             x_t _best;
@@ -151,14 +171,23 @@ namespace algevo {
 
             // Random numbers
             rgen_scalar_t _rgen;
+            std::vector<rgen_scalar_t> _rgens;
 
             void _allocate_data(const Fit& init_fit = {})
             {
                 _population = population_t(_params.dim, _params.pop_size);
                 _population_fit = x_t(_params.pop_size);
+                _next_population = population_t(_params.dim, _params.pop_size);
+                _next_population_fit = x_t(_params.pop_size);
                 _best = x_t(_params.dim);
 
                 _fit_evals.resize(_params.pop_size, init_fit);
+
+                _rgens.clear();
+                _rgens.reserve(_params.pop_size);
+                for (unsigned int i = 0; i < _params.pop_size; i++) {
+                    _rgens.emplace_back(static_cast<Scalar>(0.), static_cast<Scalar>(1.), tools::derive_seed(_params.seed, i, 1));
+                }
             }
 
             void _evaluate_population()
@@ -171,42 +200,43 @@ namespace algevo {
 
             void _update_candidate(unsigned int i)
             {
-                static thread_local rgen_scalar_t rgen(static_cast<Scalar>(0.), static_cast<Scalar>(1.), _params.seed);
-                static thread_local tools::rgen_int_t rgen_dim(0, _params.dim - 1, _params.seed);
-                static thread_local tools::rgen_int_t rgen_pop(0, _params.pop_size - 1, _params.seed);
+                auto& rgen = _rgens[i];
+                auto rand_int = [&](unsigned int n) { return std::min(n - 1, static_cast<unsigned int>(rgen.rand() * static_cast<Scalar>(n))); };
 
                 Scalar cr = _params.cr;
                 Scalar f = _params.f;
                 Scalar l = _params.lambda;
 
                 // DE/rand-to best/1
-                unsigned int i1 = rgen_pop.rand(), i2 = rgen_pop.rand();
+                unsigned int i1 = rand_int(_params.pop_size), i2 = rand_int(_params.pop_size);
 
                 // Sample 2 distinct candidates
                 while (i1 == i) {
-                    i1 = rgen_pop.rand();
+                    i1 = rand_int(_params.pop_size);
                 }
 
                 while (i2 == i || i2 == i1) {
-                    i2 = rgen_pop.rand();
+                    i2 = rand_int(_params.pop_size);
                 }
 
-                unsigned int R = rgen_dim.rand();
+                unsigned int R = rand_int(_params.dim);
 
                 x_t y = _population.col(i); // copy original candidate
                 for (unsigned int j = 0; j < _params.dim; j++) {
                     if (j == R || rgen.rand() < cr) {
-                        Scalar v = 0.;
-                        if (_log.iterations > 0)
-                            v = l * (_best(j) - _population(j, i));
+                        Scalar v = l * (_best(j) - _population(j, i));
                         y(j) = std::min(_params.max_value[j], std::max(_params.min_value[j], _population(j, i) + v + f * (_population(j, i1) - _population(j, i2))));
                     }
                 }
 
                 Scalar perf = _fit_evals[i].eval(y);
-                if (_log.iterations == 0 || perf >= _population_fit(i)) {
-                    _population_fit(i) = perf;
-                    _population.col(i) = y;
+                if (perf >= _population_fit(i)) {
+                    _next_population_fit(i) = perf;
+                    _next_population.col(i) = y;
+                }
+                else {
+                    _next_population_fit(i) = _population_fit(i);
+                    _next_population.col(i) = _population.col(i);
                 }
             }
         };
