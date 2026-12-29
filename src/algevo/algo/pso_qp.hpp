@@ -266,6 +266,8 @@ namespace algevo {
 
             // Random numbers
             rgen_scalar_t _rgen;
+            std::vector<rgen_scalar_t> _rgens_u;
+            std::vector<rgen_scalar_gauss_t> _rgens_gauss;
 
             void _allocate_data(const Fit& init_fit = {})
             {
@@ -307,6 +309,15 @@ namespace algevo {
                 _neighborhood_ids.resize(_params.pop_size, -1);
                 _qp_population.resize(_params.pop_size);
                 _qp_init.resize(_params.pop_size, false);
+
+                _rgens_u.clear();
+                _rgens_u.reserve(_params.pop_size);
+                _rgens_gauss.clear();
+                _rgens_gauss.reserve(_params.pop_size);
+                for (unsigned int i = 0; i < _params.pop_size; i++) {
+                    _rgens_u.emplace_back(static_cast<Scalar>(0.), static_cast<Scalar>(1.), tools::derive_seed(_params.seed, i, 1));
+                    _rgens_gauss.emplace_back(_params.mu_noise, _params.sigma_noise, tools::derive_seed(_params.seed, i, 2));
+                }
             }
 
             void _evaluate_population()
@@ -419,8 +430,8 @@ namespace algevo {
 
             void _update_particle(unsigned int i)
             {
-                static thread_local rgen_scalar_t rgen(static_cast<Scalar>(0.), static_cast<Scalar>(1.), _params.seed);
-                static thread_local rgen_scalar_gauss_t rgen_gauss(_params.mu_noise, _params.sigma_noise, _params.seed);
+                auto& rgen = _rgens_u[i];
+                auto& rgen_gauss = _rgens_gauss[i];
 
                 Scalar zero = static_cast<Scalar>(0.);
                 Scalar chi = _params.chi;

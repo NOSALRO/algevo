@@ -79,7 +79,7 @@ namespace algevo {
                 Scalar best_value;
             };
 
-            CrossEntropyMethodDiscrete(const Params& params, const Fit& init_fit = {}) : _params(params), _update_coeff(static_cast<Scalar>(1.) / static_cast<Scalar>(_params.num_elites))
+            CrossEntropyMethodDiscrete(const Params& params, const Fit& init_fit = {}) : _params(params), _update_coeff(static_cast<Scalar>(1.) / static_cast<Scalar>(_params.num_elites)), _rgen(static_cast<Scalar>(0.), static_cast<Scalar>(1.), params.seed)
             {
                 assert(_params.pop_size > 0 && "Population size needs to be bigger than zero!");
                 assert(_params.dim > 0 && "Dimensions not set!");
@@ -145,6 +145,9 @@ namespace algevo {
             // Evaluators
             fit_eval_t _fit_evals;
 
+            // Random numbers
+            rgen_scalar_t _rgen;
+
             void _allocate_data(const Fit& init_fit = {})
             {
                 _population = population_t(_params.dim, _params.pop_size);
@@ -160,12 +163,10 @@ namespace algevo {
 
             void _generate_population()
             {
-                static thread_local rgen_scalar_t rgen(static_cast<Scalar>(0.), static_cast<Scalar>(1.), _params.seed);
-
-                // Generate random gaussian values from pure Normal distribution (mean=0, std=1)
+                // Sample categorical values according to _probs
                 for (unsigned int i = 0; i < _params.pop_size; i++) {
                     for (unsigned int j = 0; j < _params.dim; j++) {
-                        Scalar p = rgen.rand();
+                        Scalar p = _rgen.rand();
                         Scalar s = static_cast<Scalar>(0.);
                         unsigned int k = 0;
                         for (; k < _params.num_values[j]; k++) {

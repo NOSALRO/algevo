@@ -36,6 +36,8 @@
 #ifndef ALGEVO_TOOLS_RANDOM_HPP
 #define ALGEVO_TOOLS_RANDOM_HPP
 
+#include <cstddef>
+#include <cstdint>
 #include <random>
 #include <vector>
 
@@ -44,6 +46,21 @@
 
 namespace algevo {
     namespace tools {
+        /// Derive a deterministic non-negative per-stream seed from a base seed, stream index, and salt.
+        /// Returns -1 (auto-seeded) when base_seed < 0.
+        inline int derive_seed(int base_seed, size_t index, uint64_t salt = 0)
+        {
+            if (base_seed < 0)
+                return -1;
+            uint64_t x = static_cast<uint64_t>(base_seed)
+                + 0x9e3779b97f4a7c15ULL * (static_cast<uint64_t>(index) + 1ULL)
+                + 0xbf58476d1ce4e5b9ULL * (salt + 1ULL);
+            x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+            x = x ^ (x >> 31);
+            return static_cast<int>(x & 0x7fffffffULL);
+        }
+
         /// a mt19937-based random generator (mutex-protected)
         ///
         /// usage :

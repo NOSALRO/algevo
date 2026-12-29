@@ -94,7 +94,7 @@ namespace algevo {
                 Scalar best_value;
             };
 
-            CrossEntropyMethod(const Params& params, const Fit& init_fit = {}) : _params(params), _update_coeff(static_cast<Scalar>(1.) / static_cast<Scalar>(_params.num_elites)), _elites_reuse_size(std::max(0u, std::min(_params.num_elites, static_cast<unsigned int>(_params.num_elites * _params.fraction_elites_reused)))), _rgen(0., 1., params.seed), _colored_rgen(params.seed)
+            CrossEntropyMethod(const Params& params, const Fit& init_fit = {}) : _params(params), _update_coeff(static_cast<Scalar>(1.) / static_cast<Scalar>(_params.num_elites)), _elites_reuse_size(std::max(0u, std::min(_params.num_elites, static_cast<unsigned int>(_params.num_elites * _params.fraction_elites_reused)))), _rgen(0., 1., params.seed), _rgen_u(static_cast<Scalar>(0.), static_cast<Scalar>(1.), tools::derive_seed(params.seed, 0, 1)), _colored_rgen(params.seed)
             {
                 assert(_params.pop_size > 0 && "Population size needs to be bigger than zero!");
                 assert(_params.dim > 0 && "Dimensions not set!");
@@ -171,6 +171,7 @@ namespace algevo {
 
             // Random numbers
             rgen_scalar_gauss_t _rgen;
+            rgen_scalar_t _rgen_u;
             colored_noise_t _colored_rgen;
 
             void _allocate_data(const Fit& init_fit = {})
@@ -189,8 +190,6 @@ namespace algevo {
 
             void _generate_population(bool inject_mean_to_population)
             {
-                static thread_local rgen_scalar_t rgen(static_cast<Scalar>(0.), static_cast<Scalar>(1.), _params.seed);
-
                 if (_params.prob_keep_previous < 0. && _params.elem_size) {
                     // Generate data with MPC actions in mind (colored noise)
                     unsigned int n_samples = _params.dim / _params.elem_size;
@@ -213,7 +212,7 @@ namespace algevo {
                     Scalar prob = _params.prob_keep_previous;
                     for (unsigned int i = 0; i < _params.pop_size; i++) {
                         for (unsigned int j = 0; j < _params.dim; j += _params.elem_size) {
-                            if (j > 0 && rgen.rand() < prob) { // keep previous
+                            if (j > 0 && _rgen_u.rand() < prob) { // keep previous
                                 _population.block(j, i, _params.elem_size, 1) = _population.block(j - _params.elem_size, i, _params.elem_size, 1);
                                 prob *= prob;
                             }
